@@ -1,0 +1,12 @@
+.env
+.venv/
+venv/
+__pycache__/
+*.pyc
+.DS_Store
+data/chroma_db/
+data/slide_images/*.png
+data/slide_images/*.jpg
+data/documents/*
+!data/documents/.gitkeep
+embedding_visualization.png
