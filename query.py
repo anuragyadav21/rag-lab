@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ask a question: retrieve relevant chunks and optionally call OpenAI."""
+"""Ask a question: retrieve relevant chunks and optionally call Groq."""
 
 import argparse
 import sys
@@ -20,7 +20,7 @@ def main() -> None:
     p.add_argument(
         "--no-llm",
         action="store_true",
-        help="Only print retrieved passages (no OpenAI)",
+        help="Only print retrieved passages (no Groq)",
     )
     args = p.parse_args()
     q = args.question
@@ -46,11 +46,11 @@ def main() -> None:
             header += f" image={ip}"
         print(f"{header}\n{doc}\n")
 
-    if args.no_llm or not config.OPENAI_API_KEY:
-        if not args.no_llm and not config.OPENAI_API_KEY:
+    if args.no_llm or not config.GROQ_API_KEY:
+        if not args.no_llm and not config.GROQ_API_KEY:
             print(
-                "--- No OPENAI_API_KEY (empty or missing in .env). "
-                "Save the project root .env with OPENAI_API_KEY=sk-... then retry. "
+                "--- No GROQ_API_KEY (empty or missing in .env). "
+                "Save the project root .env with GROQ_API_KEY=gsk_... then retry. "
                 "Use --no-llm to silence this. ---"
             )
         return
@@ -59,7 +59,7 @@ def main() -> None:
     try:
         answer = synthesize_multimodal_answer(q, hits)
     except Exception as e:
-        print(f"OpenAI request failed (retrieved context is above): {e}", file=sys.stderr)
+        print(f"Groq request failed (retrieved context is above): {e}", file=sys.stderr)
         return
     if not (answer or "").strip():
         print("(Empty response from the model.)", file=sys.stderr)

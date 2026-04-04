@@ -6,19 +6,26 @@ Run from project root: streamlit run app.py
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
+if __name__ == "__main__" and os.environ.get("RAG_LAB_STREAMLIT_CHILD") != "1":
+    streamlit_bin = ROOT / ".venv" / "bin" / "streamlit"
+    if streamlit_bin.is_file():
+        env = dict(os.environ)
+        env["RAG_LAB_STREAMLIT_CHILD"] = "1"
+        subprocess.run([str(streamlit_bin), "run", str(Path(__file__).resolve())], env=env)
+        raise SystemExit(0)
+
 import streamlit as st
 
 from src import config  # noqa: E402
-from src.answer import (  # noqa: E402
-    explain_diagram_answer,
-    synthesize_multimodal_answer,
-)
+from src.answer import explain_diagram_answer  # noqa: E402
 from src.dashboard_actions import (  # noqa: E402
     run_flashcards_5,
     run_quiz_5,
@@ -26,11 +33,10 @@ from src.dashboard_actions import (  # noqa: E402
     run_summarize_lecture,
     run_explain_slide_text,
 )
-from src.multimodal_prompt import resolve_stored_image_path  # noqa: E402
-from src.retrieval import retrieve_hits  # noqa: E402
+from src.orchestrator import run_pipeline  # noqa: E402
 
 st.set_page_config(page_title="RAG Lab", layout="wide")
-st.title("RAG Lab — lecture dashboard")
+st.title("SYSEN 5400 RAG Assistance Dashboard")
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
@@ -52,8 +58,8 @@ slide_explain_n = st.sidebar.number_input("Explain slide / page #", min_value=1,
 st.sidebar.markdown("### Actions (uses last retrieval)")
 st.sidebar.caption("Ask a question in chat first so context loads.")
 
-if not config.OPENAI_API_KEY:
-    st.sidebar.warning("Set `OPENAI_API_KEY` in `.env` for LLM features.")
+if not config.GROQ_API_KEY:
+    st.sidebar.warning("Set `GROQ_API_KEY` in `.env` for LLM features.")
 
 def _run_sidebar(key: str, label: str, fn) -> None:
     if st.sidebar.button(label, use_container_width=True, key=key):
@@ -62,8 +68,8 @@ def _run_sidebar(key: str, label: str, fn) -> None:
                 label,
                 "_Ask a question in chat first — nothing retrieved yet._",
             )
-        elif not config.OPENAI_API_KEY:
-            st.session_state.dashboard_panel = (label, "_Missing OPENAI_API_KEY._")
+        elif not config.GROQ_API_KEY:
+            st.session_state.dashboard_panel = (label, "_Missing GROQ_API_KEY._")
         else:
             try:
                 with st.spinner("Working…"):
@@ -83,8 +89,8 @@ if st.sidebar.button("Explain slide (number above)", use_container_width=True):
             "Explain slide",
             "_Ask a question in chat first._",
         )
-    elif not config.OPENAI_API_KEY:
-        st.session_state.dashboard_panel = ("Explain slide", "_Missing OPENAI_API_KEY._")
+    elif not config.GROQ_API_KEY:
+        st.session_state.dashboard_panel = ("Explain slide", "_Missing GROQ_API_KEY._")
     else:
         try:
             n = int(slide_explain_n)
@@ -95,88 +101,130 @@ if st.sidebar.button("Explain slide (number above)", use_container_width=True):
             st.session_state.dashboard_panel = ("Explain slide", f"**Error:** {e}")
 
 
-def _display_image_for_hit(h: dict) -> bool:
-    """Show slide/page image; return True if an image was shown."""
-    p = h.get("image_path")
-    if p is not None and Path(p).is_file():
-        cap = h["meta"].get("source", "")
-        s = h.get("slide_int")
-        if s is not None:
-            cap = f"{cap} · slide {s}"
-        st.image(str(Path(p).resolve()), caption=cap or None, use_container_width=True)
-        return True
-    alt = resolve_stored_image_path(h["meta"])
-    if alt and alt.is_file():
-        cap = h["meta"].get("source", "")
-        s = h.get("slide_int")
-        if s is not None:
-            cap = f"{cap} · slide {s}"
-        st.image(str(alt.resolve()), caption=cap or None, use_container_width=True)
-        return True
-    ip = (h["meta"].get("image_path") or "").strip()
-    if ip:
-        st.caption(f"No image file at `{ip}` — re-run `python ingest.py --reset` after upgrading.")
-    return False
+def _render_structured_dashboard(
+    structured: dict,
+    *,
+    show_latex: bool,
+    turn: int,
+    hits_for_explain: list | None = None,
+    hits_for_sources: list | None = None,
+) -> None:
+    """Rich multi-agent output: summary, concepts, graph, images, learning artifacts."""
+    st.subheader("Summary")
+    st.markdown(structured.get("summary") or "—")
 
+    kc = structured.get("key_concepts") or []
+    if kc:
+        st.subheader("Key concepts")
+        for c in kc:
+            st.markdown(f"- {c}")
 
-if st.session_state.dashboard_panel:
-    title, body = st.session_state.dashboard_panel
-    with st.expander(f"Output: {title}", expanded=True):
-        st.markdown(body)
+    rel = structured.get("relationships") or []
+    if rel:
+        st.subheader("Relationships")
+        for r in rel:
+            st.markdown(f"- {r}")
 
-for msg in st.session_state.messages:
-    with st.chat_message(msg["role"]):
-        st.markdown(msg["content"])
-        if msg.get("images"):
-            cols = st.columns(min(3, len(msg["images"])))
-            for i, p in enumerate(msg["images"]):
-                with cols[i % len(cols)]:
-                    st.caption(Path(p).name)
-                    st.image(str(Path(p).resolve()), use_container_width=True)
-        if show_latex and msg.get("latex"):
-            for tex in msg["latex"]:
-                try:
-                    st.latex(tex)
-                except Exception:
-                    st.code(tex)
-
-if prompt := st.chat_input("Ask about your lecture materials…"):
-    st.session_state.turn += 1
-    st.session_state.expl_cache = {}
-    st.session_state.messages.append({"role": "user", "content": prompt})
-    with st.chat_message("user"):
-        st.markdown(prompt)
-
-    hits = retrieve_hits(prompt, k=k)
-    st.session_state.last_hits = hits
-    st.session_state.last_query = prompt
-
-    if not hits:
-        with st.chat_message("assistant"):
-            st.warning("No results — add files under `data/documents/` and run `python ingest.py`.")
-        st.session_state.messages.append(
-            {"role": "assistant", "content": "No retrieval results.", "images": [], "latex": []}
-        )
-        st.stop()
-
-    seen_img: list[Path] = []
-    latex_all: list[str] = []
-
-    with st.chat_message("assistant"):
-        st.subheader("Answer")
-        if config.OPENAI_API_KEY:
+    eqs = structured.get("equations") or []
+    if eqs and show_latex:
+        st.subheader("Equations")
+        for tex in eqs:
             try:
-                raw_hits = [(h["text"], h["meta"]) for h in hits]
-                with st.spinner("Generating answer (uses slide images when available)…"):
-                    answer_body = synthesize_multimodal_answer(prompt, raw_hits)
-            except Exception as e:
-                answer_body = f"_(LLM error: {e})_"
-        else:
-            answer_body = "_Set `OPENAI_API_KEY` in `.env` for answers._"
-        st.markdown(answer_body or "_(empty)_")
+                st.latex(tex)
+            except Exception:
+                st.code(tex)
 
-        st.subheader("Sources · text + diagrams")
-        for i, h in enumerate(hits, 1):
+    ins = structured.get("insights") or []
+    if ins:
+        st.subheader("Insights")
+        for x in ins:
+            st.markdown(f"- {x}")
+
+    graph = structured.get("graph") or {}
+    nodes = graph.get("nodes") or []
+    edges = graph.get("edges") or []
+    if nodes:
+        st.subheader("Concept graph")
+        try:
+            import matplotlib.pyplot as plt
+            import networkx as nx
+
+            G = nx.DiGraph()
+            for n in nodes:
+                nid = n.get("id") or n.get("label")
+                if nid is None:
+                    continue
+                G.add_node(nid, label=n.get("label", nid))
+            for e in edges:
+                s, t = e.get("source"), e.get("target")
+                if s is not None and t is not None:
+                    G.add_edge(s, t)
+            fig, ax = plt.subplots(figsize=(8, 5))
+            pos = nx.spring_layout(G, seed=42, k=0.9)
+            labels = {n: str(G.nodes[n].get("label", n))[:22] for n in G.nodes()}
+            nx.draw(
+                G,
+                pos,
+                ax=ax,
+                labels=labels,
+                node_size=700,
+                font_size=7,
+                arrows=True,
+                alpha=0.9,
+            )
+            st.pyplot(fig)
+            plt.close(fig)
+        except Exception as ex:
+            st.caption(f"Graph render skipped: {ex}")
+            st.json(graph)
+
+    images = structured.get("images") or []
+    if images:
+        st.subheader("Slide images")
+        hits_for_explain = hits_for_explain or []
+        for j, im in enumerate(images):
+            p = im.get("path")
+            if not p or not Path(p).is_file():
+                continue
+            cap_parts = [im.get("source") or "", im.get("slide")]
+            cap = " · ".join(str(x) for x in cap_parts if x not in (None, "")) or None
+            st.image(p, caption=cap, use_container_width=True)
+            if config.GROQ_API_KEY:
+                chunk_txt = ""
+                for h in hits_for_explain:
+                    hp = h.get("image_path")
+                    if hp and str(Path(hp).resolve()) == str(Path(p).resolve()):
+                        chunk_txt = h.get("text") or ""
+                        break
+                if not chunk_txt and hits_for_explain:
+                    chunk_txt = hits_for_explain[0].get("text") or ""
+                ck = f"{turn}_img_{j}"
+                if st.button("Explain diagram", key=f"btn_ex_{ck}"):
+                    try:
+                        with st.spinner("Analyzing diagram…"):
+                            st.session_state.expl_cache[ck] = explain_diagram_answer(
+                                chunk_txt,
+                                Path(p),
+                            )
+                    except Exception as e:
+                        st.session_state.expl_cache[ck] = f"Error: {e}"
+                if ck in st.session_state.expl_cache:
+                    st.markdown(st.session_state.expl_cache[ck])
+
+    fc = structured.get("flashcards") or ""
+    if str(fc).strip():
+        with st.expander("Flashcards", expanded=False):
+            st.markdown(fc)
+
+    exm = structured.get("exam_questions") or ""
+    if str(exm).strip():
+        with st.expander("Exam-style questions", expanded=False):
+            st.markdown(exm)
+
+    src_hits = hits_for_sources if hits_for_sources is not None else hits_for_explain
+    if src_hits:
+        st.subheader("Sources · retrieved chunks")
+        for i, h in enumerate(src_hits, 1):
             m = h["meta"]
             src = m.get("source", "?")
             s = h.get("slide_int")
@@ -189,56 +237,106 @@ if prompt := st.chat_input("Ask about your lecture materials…"):
             preview = h["text"][:4000] + ("…" if len(h["text"]) > 4000 else "")
             st.text(preview)
 
-            ipath = h.get("image_path") or resolve_stored_image_path(h["meta"])
-            c1, c2 = st.columns([1, 1])
-            with c1:
-                shown = _display_image_for_hit(h)
-                if shown and ipath and ipath not in seen_img:
-                    seen_img.append(Path(ipath))
-            with c2:
-                if shown and config.OPENAI_API_KEY and ipath and Path(ipath).is_file():
-                    cache_key = f"{st.session_state.turn}_{i}"
-                    btn_lbl = (
-                        f"Explain diagram — slide {s}"
-                        if s is not None
-                        else "Explain diagram"
+    with st.expander("Structured JSON", expanded=False):
+        safe = dict(structured)
+        meta = dict(structured.get("metadata") or {})
+        meta.pop("retrieval_hits", None)
+        safe["metadata"] = meta
+        st.json(safe)
+
+
+if st.session_state.dashboard_panel:
+    title, body = st.session_state.dashboard_panel
+    with st.expander(f"Output: {title}", expanded=True):
+        st.markdown(body)
+
+for i, msg in enumerate(st.session_state.messages):
+    with st.chat_message(msg["role"]):
+        if msg["role"] == "assistant" and msg.get("structured"):
+            st.markdown(msg["content"] or msg["structured"].get("summary") or "—")
+            is_latest = i == len(st.session_state.messages) - 1
+            if is_latest:
+                _render_structured_dashboard(
+                    msg["structured"],
+                    show_latex=show_latex,
+                    turn=msg.get("turn", 0),
+                    hits_for_explain=msg.get("hits_snapshot"),
+                    hits_for_sources=msg.get("hits_snapshot"),
+                )
+            else:
+                with st.expander("Earlier turn · rich output (graph, images, cards)", expanded=False):
+                    _render_structured_dashboard(
+                        msg["structured"],
+                        show_latex=show_latex,
+                        turn=msg.get("turn", 0),
+                        hits_for_explain=msg.get("hits_snapshot"),
+                        hits_for_sources=msg.get("hits_snapshot"),
                     )
-                    if st.button(btn_lbl, key=f"btn_ex_{cache_key}"):
-                        try:
-                            with st.spinner("Analyzing diagram…"):
-                                st.session_state.expl_cache[cache_key] = explain_diagram_answer(
-                                    h["text"],
-                                    Path(ipath),
-                                )
-                        except Exception as e:
-                            st.session_state.expl_cache[cache_key] = f"Error: {e}"
-                    if cache_key in st.session_state.expl_cache:
-                        st.markdown(st.session_state.expl_cache[cache_key])
+        else:
+            st.markdown(msg["content"])
+            if msg.get("images"):
+                cols = st.columns(min(3, len(msg["images"])))
+                for i, p in enumerate(msg["images"]):
+                    with cols[i % len(cols)]:
+                        st.caption(Path(p).name)
+                        st.image(str(Path(p).resolve()), use_container_width=True)
+            if show_latex and msg.get("latex"):
+                for tex in msg["latex"]:
+                    try:
+                        st.latex(tex)
+                    except Exception:
+                        st.code(tex)
 
-            for tex in h.get("latex_spans") or []:
-                if tex not in latex_all:
-                    latex_all.append(tex)
-                    if show_latex:
-                        try:
-                            st.latex(tex)
-                        except Exception:
-                            st.code(tex)
+if prompt := st.chat_input("Ask about your lecture materials…"):
+    st.session_state.turn += 1
+    st.session_state.expl_cache = {}
+    st.session_state.messages.append({"role": "user", "content": prompt})
+    with st.chat_message("user"):
+        st.markdown(prompt)
 
-        src_summary = "\n".join(
-            f"- `{h['meta'].get('source', '?')}`"
-            + (f" · slide {h['slide_int']}" if h.get("slide_int") is not None else "")
-            for h in hits
+    with st.spinner("Running agent pipeline (retrieve → compress → graph / vision → synthesize)…"):
+        structured = run_pipeline(prompt, k=k)
+    hits = structured.get("metadata", {}).get("retrieval_hits") or []
+    st.session_state.last_hits = hits
+    st.session_state.last_query = prompt
+
+    if not hits:
+        st.session_state.messages.append(
+            {
+                "role": "assistant",
+                "content": "No retrieval results — add files under `data/documents/` and run `python ingest.py`.",
+                "structured": None,
+                "images": [],
+                "latex": [],
+                "turn": st.session_state.turn,
+                "hits_snapshot": [],
+            }
         )
-        answer_text = f"**Sources**\n{src_summary}\n\n---\n\n{answer_body}"
+        st.rerun()
+
+    seen_img: list[Path] = []
+    for im in structured.get("images") or []:
+        p = im.get("path")
+        if p and Path(p).is_file():
+            seen_img.append(Path(p))
+
+    latex_all = list(structured.get("equations") or [])
+
+    answer_text = structured.get("summary") or ""
 
     st.session_state.messages.append(
         {
             "role": "assistant",
             "content": answer_text,
+            "structured": structured,
             "images": seen_img,
             "latex": latex_all,
+            "turn": st.session_state.turn,
+            "hits_snapshot": hits,
         }
     )
+
+    st.rerun()
 
 if st.session_state.last_hits and not st.session_state.messages:
     st.info("Ask a question below. After that, use sidebar actions or “Explain this diagram” on each slide.")

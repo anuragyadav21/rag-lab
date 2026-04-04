@@ -1,6 +1,6 @@
 # RAG Lab (multimodal)
 
-Ingest **PDF / PPTX** (and other formats) into **Chroma** with **per-slide or per-page chunks**, optional **slide/page preview images** under `data/slide_images/`, and metadata (`source`, `slide`, `image_path`, `has_equation`). Query via **CLI** or **Streamlit**; answers use **OpenAI** text or **vision** when images exist.
+Ingest **PDF / PPTX** (and other formats) into **Chroma** with **per-slide or per-page chunks**, optional **slide/page preview images** under `data/slide_images/`, and metadata (`source`, `slide`, `image_path`, `has_equation`). Query via **CLI** or **Streamlit**; answers use **Groq** text or **vision** when images exist.
 
 ## Flow
 
@@ -43,16 +43,27 @@ python visualize_embeddings.py    # PCA plot of Chroma embeddings
 | `src/store.py` | Chroma ingest + `retrieve` |
 | `src/retrieval.py` | Rich hits for UI (paths, equation flags, LaTeX spans) |
 | `src/multimodal_prompt.py` | Vision prompts + equation heuristics |
-| `src/answer.py` | OpenAI text + multimodal |
+| `src/answer.py` | Groq text + multimodal |
 | `app.py` | Streamlit dashboard |
 
 ## Env
 
 | Variable | Purpose |
 |----------|---------|
-| `OPENAI_API_KEY` | Required for answers |
-| `OPENAI_CHAT_MODEL` | Text-only fallback |
-| `OPENAI_VISION_MODEL` | When images are attached (e.g. `gpt-4o-mini`, `gpt-4o`) |
+| `GROQ_API_KEY` | Required for answers |
+| `GROQ_CHAT_MODEL` | Text-only fallback |
+| `GROQ_VISION_MODEL` | When images are attached (e.g. `meta-llama/llama-4-scout-17b-16e-instruct`) |
+
+## Technical manual
+
+- **Markdown (readable on GitHub):** [`docs/RAG_LAB_MANUAL.md`](docs/RAG_LAB_MANUAL.md)
+- **LaTeX → PDF:** [`docs/RAG_LAB_MANUAL.tex`](docs/RAG_LAB_MANUAL.tex) — build with Python (requires **MacTeX**, **TeX Live**, or **Tectonic** on your PATH):
+
+```bash
+python docs/build_manual_pdf.py
+```
+
+Output: **`docs/RAG_LAB_MANUAL.pdf`**. Use `--clean` to remove auxiliary `.aux` / `.log` files after a successful build.
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | Non–slide/page files only |
 
 ## Notes

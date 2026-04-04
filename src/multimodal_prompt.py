@@ -78,13 +78,13 @@ def _resolve_image_path(meta_image_path: str | None) -> Path | None:
     return resolve_stored_image_path(meta_image_path)
 
 
-def build_openai_vision_messages(
+def build_groq_vision_messages(
     question: str,
     hits: list[tuple[str, dict]],
     *,
     max_images: int = 4,
 ) -> list[dict]:
-    """Chat messages for OpenAI vision: one user message with interleaved text + images."""
+    """Chat messages for Groq vision: one user message with interleaved text + images."""
     text_blocks: list[str] = []
     image_paths: list[Path] = []
 

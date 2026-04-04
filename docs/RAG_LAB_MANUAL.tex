@@ -1,0 +1,316 @@
+% RAG Lab -- Multimodal RAG with multi-agent orchestration
+% Compile: python docs/build_manual_pdf.py
+% Or: pdflatex -interaction=nonstopmode RAG_LAB_MANUAL.tex (run twice)
+
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=1in]{geometry}
+\usepackage{hyperref}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  urlcolor=blue!70!black,
+  citecolor=blue!60!black,
+  pdftitle={RAG Lab Technical Manual},
+  pdfauthor={RAG Lab Project},
+}
+
+\lstdefinelanguage{Ini}{
+  morecomment=[l]\#,
+  morekeywords={},
+}
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  frame=single,
+  rulecolor=\color{black!30},
+  backgroundcolor=\color{black!3},
+  columns=fullflexible,
+  keepspaces=true,
+}
+
+\title{\textbf{RAG Lab}\\[0.4em]
+\large Multimodal Retrieval-Augmented Generation with\\
+Chroma, Groq LLMs, and a Multi-Agent Orchestrator}
+\author{Technical documentation}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This document describes \textbf{RAG Lab}, a Python application that ingests lecture-style documents (PDF, PowerPoint, text, and more), indexes them in a \textbf{Chroma} vector database with rich metadata (including slide numbers and paths to rendered slide images), and answers questions through a \textbf{multi-agent pipeline} orchestrated in code. The primary user interface is a \textbf{Streamlit} dashboard that renders structured outputs: summaries, key concepts, equations, concept graphs, slide images, flashcards, and exam-style questions. Language model calls use the \textbf{Groq} API with configurable text and vision models.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%----------------------------------------------------------------------
+\section{Purpose and scope}
+
+\subsection{What the project is}
+RAG Lab is a \emph{knowledge assistant} prototype aimed at course materials. It combines:
+\begin{itemize}[noitemsep]
+  \item \textbf{Semantic search} over ingested chunks (embeddings in Chroma).
+  \item \textbf{Multimodal context}: when available, slide or page images are linked to chunks and can be analyzed with a vision-capable model.
+  \item \textbf{Token-efficient preprocessing}: retrieved text is deduplicated and compressed into a small JSON-like structure before being sent to the main reasoning model.
+  \item \textbf{Multi-agent workflow} (implemented as modular Python agents plus a central orchestrator): planning, retrieval, vision, graph construction, learning artifacts, and final synthesis.
+\end{itemize}
+
+\subsection{What this manual is not}
+It does not replace vendor documentation for Chroma, Streamlit, Groq, or LaTeX distributions. It focuses on \emph{this repository's} data flow and modules.
+
+%----------------------------------------------------------------------
+\section{High-level architecture}
+
+\subsection{End-to-end flow}
+Figure~\ref{fig:flow} sketches the main stages from documents to the dashboard.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  node distance=6mm and 8mm,
+  box/.style={rectangle, draw, rounded corners, align=center, minimum width=3.2cm, minimum height=8mm, font=\small},
+  arrow/.style={-{Latex[length=2mm]}, thick},
+]
+\node[box] (docs) {Documents\\\texttt{data/documents/}};
+\node[box, below=of docs] (ingest) {Ingestion\\\texttt{ingest.py}, \texttt{store.py}};
+\node[box, below=of ingest] (chroma) {Vector store\\\texttt{data/chroma\_db/}};
+\node[box, right=22mm of chroma] (img) {Slide images\\\texttt{data/slide\_images/}};
+\node[box, below=of chroma] (orch) {Orchestrator\\\texttt{orchestrator.py}};
+\node[box, below=of orch] (ui) {Streamlit UI\\\texttt{app.py}};
+\draw[arrow] (docs) -- (ingest);
+\draw[arrow] (ingest) -- (chroma);
+\draw[arrow] (ingest) -- (img);
+\draw[arrow] (chroma) -- (orch);
+\draw[arrow] (img) -- (orch);
+\draw[arrow] (orch) -- (ui);
+\end{tikzpicture}
+\caption{Conceptual pipeline: ingest writes Chroma and optional PNGs; the orchestrator reads Chroma and the filesystem; the dashboard displays structured results.}
+\label{fig:flow}
+\end{figure}
+
+\subsection{Knowledge and storage layers}
+\begin{description}[style=nextline, font=\ttfamily\small]
+  \item[vector\_store] Persistent Chroma collection under \texttt{data/chroma\_db/}. Each record stores document text, embedding, and metadata (e.g.\ \texttt{source}, \texttt{slide}, \texttt{image\_path}, \texttt{has\_equation}).
+  \item[image\_index] Logical index built at runtime from files matching \texttt{*\_slideN.png} under \texttt{data/slide\_images/} (see \texttt{src/image\_index.py}). Used for slide-number lookups.
+  \item[concept\_graph] A directed graph built in memory with \textbf{NetworkX} from compressed key concepts (see \texttt{src/knowledge\_graph.py} and the graph agent). It is not persisted as a separate database file by default.
+\end{description}
+
+%----------------------------------------------------------------------
+\section{Ingestion pipeline}
+
+\subsection{Entry point}
+\texttt{python ingest.py [--reset] [--docs PATH]} calls \texttt{src.store.ingest\_folder}. The \texttt{--reset} flag drops the Chroma collection before re-indexing.
+
+\subsection{Supported formats}
+The ingestor accepts common suffixes including \texttt{.txt}, \texttt{.md}, \texttt{.pdf}, \texttt{.docx}, \texttt{.pptx}, and raster images (with OCR where configured). Unsupported or empty files may be skipped with a console message.
+
+\subsection{Chunking strategy}
+\begin{itemize}[noitemsep]
+  \item \textbf{PDF}: With PyMuPDF, each page can become one chunk with a matching full-page render saved as \texttt{\{stem\}\_slide\{n\}.png}.
+  \item \textbf{PPTX}: One chunk per slide when possible; slide images may come from LibreOffice PDF export plus rendering, or from stacked embedded pictures as a fallback.
+  \item \textbf{Other text}: Character-based chunking via the splitter with configurable size and overlap.
+\end{itemize}
+
+\subsection{Metadata stored in Chroma}
+Metadata is normalized for Chroma (string-friendly). Important keys include:
+\begin{itemize}[noitemsep]
+  \item \texttt{source} --- relative path or filename of the originating file.
+  \item \texttt{slide} --- 1-based slide or page index when applicable.
+  \item \texttt{image\_path} --- project-relative path to a PNG under \texttt{data/slide\_images/}, if generated.
+  \item \texttt{has\_equation} --- heuristic flag from text markers (e.g.\ dollar-math, \LaTeX{}-like tokens).
+\end{itemize}
+
+\textbf{Ingestion and Chroma storage are intentionally preserved} by the multi-agent layer: agents only \emph{read} from Chroma and the filesystem unless you extend the code.
+
+%----------------------------------------------------------------------
+\section{Retrieval}
+
+\subsection{Chroma query}
+\texttt{src.store.retrieve(query, k)} runs embedding similarity search and returns a list of \texttt{(document\_text, metadata)} pairs.
+
+\subsection{Rich hits for the UI}
+\texttt{src.retrieval.retrieve\_hits} wraps raw retrieval and adds:
+\begin{itemize}[noitemsep]
+  \item Resolved absolute paths for stored images when \texttt{image\_path} is set.
+  \item Parsed slide numbers, equation heuristics, and inline \texttt{\$...\$} spans for optional \texttt{st.latex} rendering.
+\end{itemize}
+
+%----------------------------------------------------------------------
+\section{Multi-agent orchestration}
+
+\subsection{Orchestrator}
+\texttt{src.orchestrator.run\_pipeline(user\_query, k)} is the main entry point used by the Streamlit app. It:
+\begin{enumerate}[noitemsep]
+  \item Runs the \textbf{planner} (Groq JSON plan, with a safe default tool list if the planner fails).
+  \item Runs the \textbf{retrieval agent} (Chroma, top-$k$ hits).
+  \item Builds a \textbf{compressed context} (dedupe, top chunks, compact JSON, $\approx$300-token budget heuristic).
+  \item Resolves \textbf{slide images} from hit metadata and optional explicit slide hints parsed from the query.
+  \item Optionally runs \textbf{vision analysis} (structured JSON: diagram components, equations, relationships) and, if planned, \textbf{explain\_diagram} narrative text.
+  \item Optionally builds a \textbf{concept graph} (NetworkX $\rightarrow$ JSON nodes/edges).
+  \item Optionally runs \textbf{learning tools} (flashcards, exam questions) grounded on the compressed snippet.
+  \item Calls the \textbf{synthesizer} to produce a unified structured response (summary, lists, graph, images manifest, learning text).
+\end{enumerate}
+
+Each step is wrapped so that failures degrade gracefully: the pipeline still returns a JSON-serializable dict with partial fields and error notes in \texttt{metadata}.
+
+\subsection{Agents (modules under \texttt{src/agents/})}
+\begin{longtable}{@{}p{3.6cm}p{10cm}@{}}
+\toprule
+\textbf{Module} & \textbf{Role} \\
+\midrule
+\endhead
+\texttt{planner\_agent.py} & Proposes an ordered list of tool names and optional \texttt{slide\_hint} from the user query. \\
+\texttt{retrieval\_agent.py} & Thin wrapper over \texttt{retrieve\_hits}. \\
+\texttt{vision\_agent.py} & Vision model call requesting structured JSON about the slide image. \\
+\texttt{graph\_agent.py} & Builds NetworkX graph from compressed concepts. \\
+\texttt{learning\_agent.py} & Invokes flashcard and exam generators via tools. \\
+\texttt{synthesizer\_agent.py} & Merges signals into the dashboard schema and may call Groq for a final JSON-shaped synthesis. \\
+\bottomrule
+\end{longtable}
+
+\subsection{Tools (\texttt{src/tools.py})}
+\begin{itemize}[noitemsep]
+  \item \texttt{search\_documents(query, k)} --- Chroma retrieval.
+  \item \texttt{compress\_context(chunks)} --- Uses \texttt{src/context\_compressor.py}.
+  \item \texttt{get\_slide\_image(slide\_number)} --- Filesystem index under \texttt{data/slide\_images/}.
+  \item \texttt{explain\_diagram(image\_path, slide\_text)} --- Groq vision + text.
+  \item \texttt{build\_concept\_graph(context)} --- NetworkX export.
+  \item \texttt{generate\_flashcards(topic, snippet)} / \texttt{generate\_exam\_questions(...)} --- Groq text generation.
+\end{itemize}
+
+%----------------------------------------------------------------------
+\section{Token-efficient context compression}
+
+Before heavy LLM calls, \texttt{context\_compressor}:
+\begin{enumerate}[noitemsep]
+  \item Keeps the \textbf{top three} chunk texts (after deduplication by a fingerprint of normalized text).
+  \item Extracts \textbf{key concepts} with lightweight heuristics (capitalized phrases, salient tokens).
+  \item Emits a small dictionary: \texttt{topic}, \texttt{methods}, \texttt{output}, \texttt{key\_concepts}, \texttt{snippet}.
+  \item Trims fields until an approximate token count of the JSON (heuristic: characters$/4$) is around \textbf{300 tokens} or below.
+\end{enumerate}
+
+This reduces prompt size while preserving enough signal for the planner, graph builder, and synthesizer.
+
+%----------------------------------------------------------------------
+\section{Language models (Groq)}
+
+\subsection{Configuration}
+Environment variables (see \texttt{.env.example}):
+\begin{lstlisting}[language=Ini]
+GROQ_API_KEY=...
+GROQ_CHAT_MODEL=llama-3.3-70b-versatile
+GROQ_VISION_MODEL=meta-llama/llama-4-scout-17b-16e-instruct
+\end{lstlisting}
+
+\subsection{Behavior}
+\begin{itemize}[noitemsep]
+  \item \textbf{Text} tasks (synthesis, flashcards, planner) use \texttt{GROQ\_CHAT\_MODEL}.
+  \item \textbf{Vision} tasks use \texttt{GROQ\_VISION\_MODEL}. If a vision model is decommissioned or unavailable, diagram-related code paths may fall back to text-only explanations where implemented.
+\end{itemize}
+
+%----------------------------------------------------------------------
+\section{Streamlit dashboard (\texttt{app.py})}
+
+\subsection{Chat flow}
+On each user message, the app runs \texttt{run\_pipeline}, stores the structured result on the assistant message, and calls \texttt{st.rerun()} so the conversation renders from session state.
+
+\subsection{Rendered outputs}
+\begin{itemize}[noitemsep]
+  \item \textbf{Summary} and bullet lists (\texttt{key\_concepts}, \texttt{relationships}, \texttt{insights}).
+  \item \textbf{Equations} via \texttt{st.latex} when enabled in the sidebar.
+  \item \textbf{Concept graph} via NetworkX layout and Matplotlib (\texttt{st.pyplot}).
+  \item \textbf{Slide images} from the manifest; optional per-image ``Explain diagram'' using Groq.
+  \item \textbf{Flashcards} and \textbf{exam questions} in expanders.
+  \item \textbf{Retrieved chunk previews} (sources) and a \textbf{structured JSON} expander (with large non-serializable fields stripped).
+\end{itemize}
+
+\subsection{Launcher}
+The script can re-invoke itself under Streamlit when run as \texttt{python app.py} if a local \texttt{.venv} Streamlit binary exists.
+
+%----------------------------------------------------------------------
+\section{Command-line query}
+
+\texttt{python query.py "Your question"} retrieves context and, if \texttt{GROQ\_API\_KEY} is set, calls the multimodal answer path. Use \texttt{--no-llm} to print chunks only.
+
+%----------------------------------------------------------------------
+\section{Project layout (selected paths)}
+
+\begin{longtable}{@{}p{4.2cm}p{9.4cm}@{}}
+\toprule
+\textbf{Path} & \textbf{Description} \\
+\midrule
+\endhead
+\texttt{ingest.py} & CLI ingestion into Chroma. \\
+\texttt{query.py} & CLI querying. \\
+\texttt{app.py} & Streamlit dashboard. \\
+\texttt{src/store.py} & Chroma collection, \texttt{ingest\_folder}, \texttt{retrieve}. \\
+\texttt{src/retrieval.py} & \texttt{retrieve\_hits} for UI and agents. \\
+\texttt{src/document\_loader.py} & Text extraction (and PDF/PPTX helpers). \\
+\texttt{src/image\_extractor.py} & PDF page renders; PPTX image export / optional LibreOffice path. \\
+\texttt{src/orchestrator.py} & Multi-agent pipeline. \\
+\texttt{src/tools.py} & Tool implementations. \\
+\texttt{src/context\_compressor.py} & Compact context JSON. \\
+\texttt{src/knowledge\_graph.py} & NetworkX graph helpers. \\
+\texttt{src/image\_index.py} & Slide PNG index. \\
+\texttt{src/agents/*.py} & Planner, retrieval, vision, graph, learning, synthesizer. \\
+\texttt{data/documents/} & Input documents (often gitignored except placeholders). \\
+\texttt{data/chroma\_db/} & Persistent vector index (typically gitignored). \\
+\texttt{data/slide\_images/} & Rendered slide PNGs (often gitignored). \\
+\bottomrule
+\end{longtable}
+
+%----------------------------------------------------------------------
+\section{Dependencies}
+
+Python packages are listed in \texttt{requirements.txt}. Notable entries include: \texttt{chromadb}, \texttt{groq}, \texttt{streamlit}, \texttt{pymupdf}, \texttt{python-pptx}, \texttt{Pillow}, \texttt{networkx}, \texttt{matplotlib}, \texttt{scikit-learn}, and document libraries (\texttt{pypdf}, \texttt{python-docx}, etc.).
+
+Optional system tools: \textbf{Tesseract} for OCR; \textbf{LibreOffice} (\texttt{soffice}) for full-slide PPTX rendering when available.
+
+%----------------------------------------------------------------------
+\section{Building this PDF from Python}
+
+A helper script is provided at \texttt{docs/build\_manual\_pdf.py}. It attempts, in order:
+\begin{enumerate}[noitemsep]
+  \item \textbf{Tectonic} (\texttt{tectonic}) --- single-shot compilation, may fetch packages.
+  \item \textbf{pdfLaTeX} (\texttt{pdflatex}) --- usually run twice for stable references.
+\end{enumerate}
+
+\textbf{Prerequisite:} a \LaTeX{} engine must be installed on your system (e.g.\ MacTeX, TeX Live, or Tectonic). Python alone does not ship pdfLaTeX.
+
+Example:
+\begin{lstlisting}[language=bash]
+cd "RAG Lab"
+python docs/build_manual_pdf.py
+\end{lstlisting}
+
+Output: \texttt{docs/RAG\_LAB\_MANUAL.pdf}.
+
+%----------------------------------------------------------------------
+\section{Security and privacy notes}
+
+\begin{itemize}[noitemsep]
+  \item Never commit \texttt{.env} or live API keys; use \texttt{.env.example} as a template.
+  \item Lecture PDFs may be copyright-restricted; repository defaults often exclude \texttt{data/documents/*} from version control.
+\end{itemize}
+
+%----------------------------------------------------------------------
+\section{Summary}
+
+RAG Lab ingests multimodal course materials into \textbf{Chroma}, links \textbf{slide images} on disk, and serves a \textbf{Streamlit} experience powered by a \textbf{Groq}-backed \textbf{multi-agent orchestrator}. Retrieval is grounded in the vector store; reasoning is structured, token-aware, and designed to fail safely with partial JSON outputs when individual agents or models error.
+
+\end{document}
