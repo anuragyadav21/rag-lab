@@ -4,9 +4,15 @@ venv/
 __pycache__/
 *.pyc
 .DS_Store
+
+# Generated / local data (rebuild with ingest.py)
 data/chroma_db/
+data/memory_graph.json
 data/slide_images/*.png
 data/slide_images/*.jpg
 data/documents/*
 !data/documents/.gitkeep
 embedding_visualization.png
+
+# Optional homework, portfolio HTML, dev scripts (see extras/README.md)
+extras/

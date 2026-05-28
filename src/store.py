@@ -292,6 +292,23 @@ def ingest_folder(docs_dir=None, reset: bool = False) -> int:
         total_added += len(documents)
         print(f"Indexed: {rel}")
 
+    # Rebuild lightweight memory graph from persisted collection rows.
+    try:
+        from .memory_graph import build_and_save_graph_from_collection_rows
+
+        all_rows = collection.get(include=["documents", "metadatas"])
+        docs_all = all_rows.get("documents") or []
+        metas_all = all_rows.get("metadatas") or []
+        rows = [
+            {"text": d or "", "meta": m or {}}
+            for d, m in zip(docs_all, metas_all)
+            if d is not None
+        ]
+        build_and_save_graph_from_collection_rows(rows)
+        print(f"Memory graph updated from {len(rows)} chunks.")
+    except Exception as e:
+        print(f"Warning: could not build memory graph: {e}")
+
     return total_added
 
 

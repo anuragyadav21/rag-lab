@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ask a question: retrieve relevant chunks and optionally call OpenAI."""
+"""Ask a question: retrieve relevant chunks and optionally call the LLM (OpenAI or Groq)."""
 
 import argparse
 import sys
@@ -20,7 +20,7 @@ def main() -> None:
     p.add_argument(
         "--no-llm",
         action="store_true",
-        help="Only print retrieved passages (no OpenAI)",
+        help="Only print retrieved passages (no LLM)",
     )
     args = p.parse_args()
     q = args.question
@@ -46,20 +46,25 @@ def main() -> None:
             header += f" image={ip}"
         print(f"{header}\n{doc}\n")
 
-    if args.no_llm or not config.OPENAI_API_KEY:
-        if not args.no_llm and not config.OPENAI_API_KEY:
-            print(
-                "--- No OPENAI_API_KEY (empty or missing in .env). "
-                "Save the project root .env with OPENAI_API_KEY=sk-... then retry. "
-                "Use --no-llm to silence this. ---"
-            )
+    if args.no_llm or not config.LLM_CONFIGURED:
+        if not args.no_llm and not config.LLM_CONFIGURED:
+            if config.OPENAI_REQUIRED:
+                print(
+                    "--- No LLM key: set OPENAI_API_KEY in the project root `.env`, "
+                    "then retry. Use --no-llm to silence this. ---"
+                )
+            else:
+                print(
+                    "--- No LLM key: set OPENAI_API_KEY or GROQ_API_KEY in the project root `.env`, "
+                    "then retry. Use --no-llm to silence this. ---"
+                )
         return
 
     print("--- Answer ---")
     try:
         answer = synthesize_multimodal_answer(q, hits)
     except Exception as e:
-        print(f"OpenAI request failed (retrieved context is above): {e}", file=sys.stderr)
+        print(f"LLM request failed (retrieved context is above): {e}", file=sys.stderr)
         return
     if not (answer or "").strip():
         print("(Empty response from the model.)", file=sys.stderr)

@@ -10,6 +10,7 @@ from .multimodal_prompt import (
     resolve_stored_image_path,
     text_has_equation_markers,
 )
+from .memory_graph import expand_hits_with_graph
 from .store import retrieve as chroma_retrieve
 
 
@@ -28,6 +29,8 @@ def retrieve_hits(query: str, k: int = 5) -> list[dict]:
     has_equation (bool), latex_spans (for Streamlit st.latex), slide_int.
     """
     raw = chroma_retrieve(query, k=k)
+    # Keep graph expansion conservative to avoid noisy context drift.
+    raw = expand_hits_with_graph(raw, max_extra=2)
     out: list[dict] = []
     for doc, meta in raw:
         m = dict(meta or {})

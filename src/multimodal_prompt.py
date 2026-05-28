@@ -25,9 +25,32 @@ EXPLAIN_DIAGRAM_SYSTEM = (
 def text_has_equation_markers(text: str) -> bool:
     if not text:
         return False
+    # Ignore plain currency such as "$30" unless richer math markers are present.
+    rich_math_markers = (
+        "\\begin{",
+        "\\frac",
+        "\\sum",
+        "\\int",
+        "\\alpha",
+        "\\beta",
+        "\\gamma",
+        "\\theta",
+        "\\lambda",
+        "\\mu",
+        "\\sigma",
+        "\\pi",
+    )
+    if any(tok in text for tok in rich_math_markers):
+        return True
     if re.search(r"\$[^$\n]{1,500}\$", text):
         return True
+    if re.search(r"\$\$[\s\S]{1,1200}?\$\$", text):
+        return True
     if re.search(r"\\\([^)]+\\\)", text):
+        return True
+    if re.search(r"\\\[[\s\S]{1,1200}?\\\]", text):
+        return True
+    if re.search(r"[A-Za-z0-9\)\]]\s*=\s*[A-Za-z0-9\(\[]", text):
         return True
     if "\\begin{" in text or "\\frac" in text or "\\sum" in text or "\\int" in text:
         return True
@@ -35,12 +58,47 @@ def text_has_equation_markers(text: str) -> bool:
 
 
 def extract_inline_latex_spans(text: str, max_spans: int = 5) -> list[str]:
-    """Pull simple $...$ segments for optional UI rendering (not full TeX safety)."""
+    """Pull likely equation spans for Streamlit rendering."""
+    if not text:
+        return []
     out: list[str] = []
-    for m in re.finditer(r"\$([^$\n]+)\$", text):
-        out.append(m.group(1).strip())
-        if len(out) >= max_spans:
-            break
+    seen: set[str] = set()
+
+    patterns = [
+        (r"\$\$([\s\S]{1,800}?)\$\$", True),
+        (r"\$([^$\n]{1,500})\$", True),
+        (r"\\\(([^)]+)\\\)", True),
+        (r"\\\[([\s\S]{1,800}?)\\\]", True),
+    ]
+    for pat, _ in patterns:
+        for m in re.finditer(pat, text):
+            span = " ".join(m.group(1).split()).strip()
+            if not span:
+                continue
+            # Skip common currency-like captures such as "$30".
+            if re.fullmatch(r"\d+([.,]\d+)?", span):
+                continue
+            if span not in seen:
+                out.append(span)
+                seen.add(span)
+            if len(out) >= max_spans:
+                return out
+
+    # Last-resort heuristic: simple equation-like lines.
+    for line in text.splitlines():
+        s = " ".join(line.split())
+        if len(s) < 5 or len(s) > 180:
+            continue
+        if "=" not in s:
+            continue
+        if s.startswith(("-", "*", "•")):
+            continue
+        if re.search(r"[A-Za-z].*=.*[A-Za-z0-9]", s):
+            if s not in seen:
+                out.append(s)
+                seen.add(s)
+            if len(out) >= max_spans:
+                return out
     return out
 
 
@@ -78,13 +136,13 @@ def _resolve_image_path(meta_image_path: str | None) -> Path | None:
     return resolve_stored_image_path(meta_image_path)
 
 
-def build_openai_vision_messages(
+def build_vision_messages(
     question: str,
     hits: list[tuple[str, dict]],
     *,
     max_images: int = 4,
 ) -> list[dict]:
-    """Chat messages for OpenAI vision: one user message with interleaved text + images."""
+    """Chat messages for vision APIs (OpenAI / Groq): text + image_url parts."""
     text_blocks: list[str] = []
     image_paths: list[Path] = []
 
