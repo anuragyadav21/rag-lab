@@ -1,6 +1,6 @@
 # RAG Lab (multimodal)
 
-Multimodal retrieval-augmented generation over lecture materials (**PDF**, **PPTX**, and plain text). The pipeline ingests documents into **Chroma** (local embeddings), exports **slide/page images** when possible, builds a lightweight **memory graph** for retrieval expansion, and answers questions via **OpenAI** (primary) or **Groq** (optional fallback) using **text** or **vision** models when images exist.
+Multimodal retrieval-augmented generation over lecture materials (**PDF**, **PPTX**, and plain text). The pipeline ingests documents into **Chroma** (local embeddings), exports **slide/page images** when possible, builds a lightweight **memory graph** for retrieval expansion, and answers via **OpenAI** (primary) or **Groq** (optional fallback). **Streamlit** can run a **multi-agent orchestrator** (planner → retrieval → vision → synthesis) or a faster direct RAG path.
 
 **Entry points:** `ingest.py` (offline indexing), `query.py` (CLI), `app.py` (Streamlit dashboard).
 
@@ -217,11 +217,11 @@ flowchart LR
 
 ### CLI vs Streamlit
 
-| Step | `query.py` | `app.py` |
-|------|------------|----------|
-| Retrieval | `store.retrieve` (no graph expansion) | `retrieve_hits` (with graph expansion) |
-| LLM | `synthesize_multimodal_answer` | Same |
-| Output | Plain stdout | Tabs, popover references, chat history, sidebar actions |
+| Step | `query.py` | `app.py` (direct mode) | `app.py` (multi-agent) |
+|------|------------|------------------------|-------------------------|
+| Retrieval | `store.retrieve` | `retrieve_hits` + memory graph | `retrieval_agent` → `retrieve_hits` |
+| LLM | `synthesize_multimodal_answer` | Same | `orchestrator.run_pipeline` |
+| Output | Plain stdout | Tabs + references | Graph, flashcards, structured JSON |
 
 **Sidebar actions** (`src/dashboard_actions.py`): reuse `last_hits` from the latest chat turn — study notes, lecture summary, flashcards, quiz, explain slide by number.
 
@@ -248,6 +248,12 @@ flowchart LR
 | `src/multimodal_prompt.py` | Equation heuristics, vision message builders |
 | `src/answer.py` | LLM synthesis and diagram explain |
 | `src/dashboard_actions.py` | Preset prompts for sidebar tools |
+| `src/orchestrator.py` | Multi-agent pipeline entry |
+| `src/agents/` | Planner, retrieval, vision, synthesizer agents |
+| `src/context_compressor.py` | Compress hits for agent context |
+| `src/knowledge_graph.py` | Runtime concept graph for agent UI |
+| `src/tools.py` | Tool implementations used by orchestrator |
+| `docs/RAG_LAB_MANUAL.md` | Long-form technical manual (Markdown) |
 | `extras/` | Optional homework, portfolio, dev scripts (**gitignored**) |
 
 ---
@@ -289,6 +295,50 @@ python extras/visualize_embeddings.py         # optional PCA of Chroma vectors
 | `GROQ_VISION_MODEL` | `meta-llama/llama-4-scout-17b-16e-instruct` | Groq vision model |
 | `CHUNK_SIZE` | `800` | Character window for non-slide files |
 | `CHUNK_OVERLAP` | `100` | Overlap between windows |
+
+---
+
+## Multi-agent orchestration (Streamlit)
+
+When **Multi-agent pipeline** is enabled in the sidebar, `app.py` calls `src/orchestrator.run_pipeline`:
+
+```mermaid
+flowchart LR
+  Q[User query] --> P[planner_agent]
+  P --> R[retrieval_agent]
+  R --> C[context_compressor]
+  C --> G[graph_agent]
+  C --> V[vision_agent]
+  C --> L[learning_agent]
+  G --> S[synthesizer_agent]
+  V --> S
+  L --> S
+  S --> UI[Structured dashboard]
+```
+
+| Module | Role |
+|--------|------|
+| `src/orchestrator.py` | Runs planned tools and returns structured JSON |
+| `src/agents/planner_agent.py` | Chooses tool sequence from the query |
+| `src/agents/retrieval_agent.py` | Wraps `retrieve_hits` (Chroma + memory graph) |
+| `src/agents/vision_agent.py` | Slide image analysis (vision model) |
+| `src/agents/synthesizer_agent.py` | Final JSON answer |
+| `src/context_compressor.py` | Shrinks retrieved text for agents |
+| `src/knowledge_graph.py` | Query-time concept graph for UI |
+| `src/tools.py` | Flashcards, exam questions, diagram explain |
+
+Disable the checkbox for **direct RAG** (`retrieve_hits` + `synthesize_multimodal_answer` with Answer / Diagrams / Equations / References tabs).
+
+## Technical manual
+
+- **Markdown:** [`docs/RAG_LAB_MANUAL.md`](docs/RAG_LAB_MANUAL.md)
+- **LaTeX PDF:** [`docs/RAG_LAB_MANUAL.tex`](docs/RAG_LAB_MANUAL.tex)
+
+```bash
+python docs/build_manual_pdf.py
+```
+
+Output: `docs/RAG_LAB_MANUAL.pdf` (use `--clean` to remove aux files after build).
 
 ---
 

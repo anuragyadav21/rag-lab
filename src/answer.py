@@ -17,7 +17,7 @@ RICH_SYSTEM = (
 )
 
 
-def _chat_client():
+def chat_client():
     if config.OPENAI_API_KEY:
         return OpenAI(api_key=config.OPENAI_API_KEY)
     if config.OPENAI_REQUIRED:
@@ -27,7 +27,7 @@ def _chat_client():
     raise RuntimeError("Set OPENAI_API_KEY in `.env` for LLM features.")
 
 
-def _require_llm() -> None:
+def require_llm() -> None:
     if not config.LLM_CONFIGURED:
         if config.OPENAI_REQUIRED:
             raise RuntimeError("Set OPENAI_API_KEY in `.env` for LLM features.")
@@ -44,7 +44,6 @@ def _any_image_files(hits: list[tuple[str, dict]]) -> bool:
 
 
 def _vision_fallback_error(exc: Exception) -> bool:
-    """Vision route failed in a way where text-only retry may help."""
     msg = str(exc).lower()
     if "decommissioned" in msg or "model_decommissioned" in msg:
         return True
@@ -63,20 +62,14 @@ def _vision_fallback_error(exc: Exception) -> bool:
 
 
 def synthesize_answer(question: str, contexts: list[str]) -> str:
-    _require_llm()
+    require_llm()
     ctx = "\n\n---\n\n".join(contexts)
-    client = _chat_client()
+    client = chat_client()
     resp = client.chat.completions.create(
         model=config.chat_model(),
         messages=[
-            {
-                "role": "system",
-                "content": RICH_SYSTEM,
-            },
-            {
-                "role": "user",
-                "content": f"Context:\n{ctx}\n\nQuestion: {question}",
-            },
+            {"role": "system", "content": RICH_SYSTEM},
+            {"role": "user", "content": f"Context:\n{ctx}\n\nQuestion: {question}"},
         ],
         temperature=0.2,
     )
@@ -90,15 +83,12 @@ def synthesize_multimodal_answer(
     max_images: int = 4,
 ) -> str:
     """Use vision model when stored slide/page images exist for retrieved chunks."""
-    _require_llm()
+    require_llm()
     from .multimodal_prompt import build_vision_messages
 
-    client = _chat_client()
+    client = chat_client()
     text_only_messages = [
-        {
-            "role": "system",
-            "content": RICH_SYSTEM,
-        },
+        {"role": "system", "content": RICH_SYSTEM},
         {
             "role": "user",
             "content": "Context:\n"
@@ -135,13 +125,13 @@ def synthesize_multimodal_answer(
 
 def explain_diagram_answer(chunk_text: str, image_path: Path) -> str:
     """Vision call focused on one slide diagram."""
-    _require_llm()
+    require_llm()
     from .multimodal_prompt import build_explain_diagram_messages
 
     p = Path(image_path)
     if not p.is_file():
         raise FileNotFoundError(f"No image at {p}")
-    client = _chat_client()
+    client = chat_client()
     messages = build_explain_diagram_messages(chunk_text, p)
     try:
         resp = client.chat.completions.create(
@@ -179,8 +169,8 @@ def explain_diagram_answer(chunk_text: str, image_path: Path) -> str:
 
 def dashboard_generate(system: str, user: str, *, temperature: float = 0.4) -> str:
     """Plain text completion for study notes, quiz, flashcards, etc."""
-    _require_llm()
-    client = _chat_client()
+    require_llm()
+    client = chat_client()
     resp = client.chat.completions.create(
         model=config.chat_model(),
         messages=[

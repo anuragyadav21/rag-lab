@@ -142,7 +142,6 @@ def build_vision_messages(
     *,
     max_images: int = 4,
 ) -> list[dict]:
-    """Chat messages for vision APIs (OpenAI / Groq): text + image_url parts."""
     text_blocks: list[str] = []
     image_paths: list[Path] = []
 
@@ -176,6 +175,16 @@ def build_vision_messages(
         {"role": "system", "content": VISION_SYSTEM},
         {"role": "user", "content": user_content},
     ]
+
+
+def build_groq_vision_messages(
+    question: str,
+    hits: list[tuple[str, dict]],
+    *,
+    max_images: int = 4,
+) -> list[dict]:
+    """Alias for build_vision_messages (Groq and OpenAI share the same message shape)."""
+    return build_vision_messages(question, hits, max_images=max_images)
 
 
 def build_explain_diagram_messages(slide_text: str, image_path: Path) -> list[dict]:

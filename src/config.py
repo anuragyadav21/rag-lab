@@ -27,12 +27,10 @@ OPENAI_REQUIRED = (os.getenv("OPENAI_REQUIRED") or "1").strip().lower() not in {
 _groq_key = (os.getenv("GROQ_API_KEY") or "").strip()
 GROQ_API_KEY = _groq_key if _groq_key else None
 GROQ_CHAT_MODEL = (os.getenv("GROQ_CHAT_MODEL") or "llama-3.3-70b-versatile").strip()
-# Vision-capable model when slide images are attached.
 GROQ_VISION_MODEL = (
     os.getenv("GROQ_VISION_MODEL") or "meta-llama/llama-4-scout-17b-16e-instruct"
 ).strip()
 
-# Prefer (and by default require) OpenAI; Groq stays as optional fallback.
 LLM_CONFIGURED = bool(OPENAI_API_KEY) if OPENAI_REQUIRED else bool(OPENAI_API_KEY or GROQ_API_KEY)
 
 
